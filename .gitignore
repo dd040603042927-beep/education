@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.pyc
+education.db
+.vscode/
+.idea/
+*.log
+.env
+dist/
+.DS_Store
