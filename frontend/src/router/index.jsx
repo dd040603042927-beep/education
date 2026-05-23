@@ -17,4 +17,3 @@ export const router = createBrowserRouter([
     element: localStorage.getItem('role') === 'teacher' ? <TeacherDashboard /> : <Navigate to="/login" />
   }
 ]);
-
