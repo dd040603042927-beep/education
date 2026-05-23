@@ -3,7 +3,6 @@ const API_BASE = 'http://127.0.0.1:8866/api';
 export const api = {
   async register(username, password, role, realName = '') {
     try {
-      // 修正：后端路由是 /api/register，不是 /api/auth/register
       const response = await fetch(`${API_BASE}/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -18,7 +17,6 @@ export const api = {
 
   async login(username, password) {
     try {
-      // 修正：后端路由是 /api/login，不是 /api/auth/login
       const response = await fetch(`${API_BASE}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -35,7 +33,6 @@ export const api = {
 
   async logout(token) {
     try {
-      // 修正：后端路由是 /api/logout，不是 /api/auth/logout
       const response = await fetch(`${API_BASE}/logout`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}` }
@@ -48,7 +45,6 @@ export const api = {
 
   async getMe(token) {
     try {
-      // 修正：后端路由是 /api/me，不是 /api/auth/me
       const response = await fetch(`${API_BASE}/me`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -76,7 +72,6 @@ export const api = {
     }
   },
 
-  // 修复：后端路由是 /api/teacher/class/my-classes
   async getTeacherClasses(token) {
     try {
       const response = await fetch(`${API_BASE}/teacher/class/my-classes`, {
@@ -89,81 +84,53 @@ export const api = {
     }
   },
 
-  // 修复：后端路由是 /api/teacher/class/add-student/{class_id}，使用路径参数而非查询参数
-  async addStudentToClass(classId, data, token) {
+  // ========== Excel导入学生（新）==========
+  async importStudentsFromExcel(classId, file, token) {
     try {
-      const response = await fetch(`${API_BASE}/teacher/class/add-student/${classId}`, {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const response = await fetch(`${API_BASE}/teacher/class/import-students-excel/${classId}`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(data)
+        body: formData
       });
       return await response.json();
     } catch (error) {
+      console.error('Excel导入失败:', error);
       return { success: false, detail: error.message };
     }
   },
 
-  // ========== 新增：通过 class_code 批量导入学生 ==========
-  async importStudentsByClassCode(students, classCode, token) {
+  // 下载学生导入模板
+  async downloadStudentTemplate() {
     try {
-      const response = await fetch(`${API_BASE}/teacher/class/import-by-code?class_code=${encodeURIComponent(classCode)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(students)
-      });
-      return await response.json();
+      const response = await fetch(`${API_BASE}/teacher/class/download-student-template`);
+      const blob = await response.blob();
+
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'student_import_template.xlsx');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+
+      return { success: true };
     } catch (error) {
+      console.error('下载模板失败:', error);
       return { success: false, detail: error.message };
     }
   },
 
-  async importStudentsBatch(classId, students, token) {
-    try {
-      const response = await fetch(`${API_BASE}/teacher/class/import-students/${classId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(students)
-      });
-      return await response.json();
-    } catch (error) {
-      return { success: false, detail: error.message };
-    }
-  },
+  // ========== 保留的API接口 ==========
 
   async getClassStudents(classId, token) {
     try {
       const response = await fetch(`${API_BASE}/teacher/class/students/${classId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      return await response.json();
-    } catch (error) {
-      return { success: false, students: [] };
-    }
-  },
-
-  async getVerifiedStudents(classId, token) {
-    try {
-      const response = await fetch(`${API_BASE}/teacher/class/verified-students/${classId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      return await response.json();
-    } catch (error) {
-      return { success: false, verified_students: [], pending_students: [] };
-    }
-  },
-
-  async getClassRoster(classId, token) {
-    try {
-      const response = await fetch(`${API_BASE}/teacher/class/roster/${classId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       return await response.json();
@@ -200,7 +167,6 @@ export const api = {
 
   async verifyAndJoinClass(data, token) {
     try {
-      // 修正：后端路由是 /api/student/verify-join-class
       const response = await fetch(`${API_BASE}/student/verify-join-class`, {
         method: 'POST',
         headers: {
@@ -224,7 +190,6 @@ export const api = {
 
   async getMyClassInfo(token) {
     try {
-      // 修正：后端路由是 /api/student/check-class-status
       const response = await fetch(`${API_BASE}/student/check-class-status`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });

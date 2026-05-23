@@ -33,10 +33,7 @@ function TeacherDashboard({ user, onLogout }) {
   });
 
   const [importStudentData, setImportStudentData] = useState({
-    name: '',
-    student_id: '',
-    class_name: '',
-    class_code: ''
+    excelFile: null
   });
   const [showImportModal, setShowImportModal] = useState(false);
 
@@ -100,7 +97,6 @@ function TeacherDashboard({ user, onLogout }) {
     setLoading(true);
     const token = localStorage.getItem('token');
     try {
-      // 修复：后端路由是 /api/teacher/class/my-classes
       const response = await fetch(`${API_BASE}/api/teacher/class/my-classes`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -340,88 +336,100 @@ function TeacherDashboard({ user, onLogout }) {
     }
   };
 
-  // ========== 导入学生（支持班级码和班级ID两种方式）==========
-  const handleImportStudent = async () => {
-    if (!importStudentData.name || !importStudentData.student_id) {
-      alert('请填写学生姓名和学号');
+  // ========== Excel导入学生 ==========
+  const handleImportStudentsFromExcel = async () => {
+    if (!importStudentData.excelFile) {
+      alert('请先选择Excel文件');
       return;
     }
 
-    const token = localStorage.getItem('token');
+    if (!selectedClass) {
+      alert('请先选择班级');
+      return;
+    }
 
-    // 准备学生数据
-    const studentData = {
-      student_name: importStudentData.name,
-      student_number: importStudentData.student_id
-    };
+    setLoading(true);
+    const token = localStorage.getItem('token');
+    const formData = new FormData();
+    formData.append('file', importStudentData.excelFile);
 
     try {
-      let response;
-      let result;
+      const response = await fetch(`${API_BASE}/api/teacher/class/import-students-excel/${selectedClass.id}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        },
+        body: formData
+      });
 
-      // 判断是否使用班级码（如果导入表单中有 class_code 字段且没有选中班级）
-      if (importStudentData.class_code && !selectedClass) {
-        // 使用班级码导入（新接口）
-        console.log('使用班级码导入:', importStudentData.class_code);
-        response = await fetch(`${API_BASE}/api/teacher/class/import-by-code?class_code=${encodeURIComponent(importStudentData.class_code)}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify([studentData])
-        });
-        result = await response.json();
-      } else if (selectedClass && selectedClass.id) {
-        // 使用班级ID导入（原有接口）
-        console.log('使用班级ID导入:', selectedClass.id);
-        response = await fetch(`${API_BASE}/api/teacher/class/add-student/${selectedClass.id}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            student_name: importStudentData.name,
-            student_number: importStudentData.student_id
-          })
-        });
-        result = await response.json();
-      } else {
-        alert('请选择班级或输入班级码');
+      // 检查HTTP状态码
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error('HTTP错误:', response.status, errorText);
+        alert(`请求失败 (${response.status}): ${response.statusText}`);
         return;
       }
 
-      console.log('导入学生响应:', result);
+      const result = await response.json();
+      console.log('导入结果:', result);
 
       if (result.success) {
-        alert(`学生 "${importStudentData.name}" 已添加到班级 ${result.class_name || (selectedClass?.name || '')}`);
+        const addedCount = result.added_count || 0;
+        const errors = result.errors || [];
 
-        // 重置导入表单
-        setImportStudentData({ name: '', student_id: '', class_name: '', class_code: '' });
-        setShowImportModal(false);
-
-        // 重新加载该班级的学生列表（只有在知道班级ID的情况下）
-        const targetClassId = result.class_id || selectedClass?.id;
-        if (targetClassId) {
-          const updatedStudents = await loadStudentsForClass(targetClassId);
-          console.log(`导入后班级 ${targetClassId} 的学生列表:`, updatedStudents);
-
-          // 更新 studentsByClass 状态
-          setStudentsByClass(prev => ({
-            ...prev,
-            [targetClassId]: updatedStudents
-          }));
-
-          // 同时更新班级列表中的学生数量
-          await loadClassesFromAPI();
+        if (addedCount > 0) {
+          alert(`✅ 成功导入 ${addedCount} 名学生到班级 "${result.class_name}"！`);
         }
+
+        if (errors.length > 0) {
+          console.error('导入错误:', errors);
+          alert(`⚠️ 部分导入失败：\n${errors.slice(0, 5).join('\n')}${errors.length > 5 ? `\n...共${errors.length}条错误` : ''}`);
+        }
+
+        // 刷新学生列表
+        const updatedStudents = await loadStudentsForClass(selectedClass.id);
+        setStudentsByClass(prev => ({
+          ...prev,
+          [selectedClass.id]: updatedStudents
+        }));
+
+        // 刷新班级列表（更新学生数量）
+        await loadClassesFromAPI();
+
+        // 关闭模态框
+        setShowImportModal(false);
+        setImportStudentData({ excelFile: null });
       } else {
-        alert(result.detail || result.message || '添加学生失败');
+        alert(result.detail || '导入失败，请检查文件格式');
       }
     } catch (error) {
-      console.error('添加学生失败:', error);
-      alert('网络错误，请稍后重试');
+      console.error('导入失败:', error);
+      alert('导入失败：' + (error.message || '网络错误'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ========== 下载模板 ==========
+  const handleDownloadTemplate = async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/teacher/class/download-student-template`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'student_import_template.xlsx');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('下载模板失败:', error);
+      alert('下载模板失败，请稍后重试');
     }
   };
 
@@ -935,12 +943,12 @@ function TeacherDashboard({ user, onLogout }) {
                 <button style={createBtnStyle} onClick={() => {
                   setSelectedClass(selectedClass);
                   setShowImportModal(true);
-                }}>+ 导入学生</button>
+                }}>📊 Excel导入学生</button>
               </div>
               <div style={studentListContainer}>
                 <h4>学生列表 ({studentsByClass[selectedClass.id]?.length || 0}人)</h4>
                 {!studentsByClass[selectedClass.id] || studentsByClass[selectedClass.id].length === 0 ? (
-                  <p style={{ color: '#999', textAlign: 'center', padding: '20px' }}>暂无学生，点击"导入学生"添加</p>
+                  <p style={{ color: '#999', textAlign: 'center', padding: '20px' }}>暂无学生，点击"Excel导入学生"批量添加</p>
                 ) : (
                   <table style={studentTable}>
                     <thead>
@@ -976,50 +984,116 @@ function TeacherDashboard({ user, onLogout }) {
         </div>
       )}
 
-      {/* 导入学生模态框 */}
+      {/* 导入学生模态框 - Excel批量导入版本 */}
       {showImportModal && (
         <div style={modalOverlay}>
-          <div style={modalContent}>
-            <h3>导入学生到 {selectedClass ? selectedClass.name : '班级'}</h3>
+          <div style={{ ...modalContent, width: '550px' }}>
+            <div style={knowledgeGraphModalHeader}>
+              <h3>📊 Excel批量导入学生</h3>
+              <button style={closeModalBtn} onClick={() => {
+                setShowImportModal(false);
+                setImportStudentData({ excelFile: null });
+                setSelectedClass(null);
+              }}>✕</button>
+            </div>
 
-            {/* 班级码输入（如果不通过班级列表进入，则需要输入班级码） */}
-            {!selectedClass && (
-              <input
-                type="text"
-                placeholder="班级码（如：A1B2C3）"
-                value={importStudentData.class_code || ''}
-                onChange={(e) => setImportStudentData({ ...importStudentData, class_code: e.target.value.toUpperCase() })}
-                style={inputStyle}
-              />
-            )}
+            <div style={{ padding: '10px 0' }}>
+              {/* 显示当前班级信息 */}
+              <div style={{
+                background: '#e7f0f9',
+                padding: '12px',
+                borderRadius: '12px',
+                marginBottom: '20px'
+              }}>
+                <strong>📚 当前班级：</strong> {selectedClass ? selectedClass.name : '请选择班级'}
+                {selectedClass && (
+                  <span style={{ marginLeft: '10px', fontSize: '12px', color: '#666' }}>
+                    (班级码：{selectedClass.class_code})
+                  </span>
+                )}
+              </div>
 
-            <input
-              type="text"
-              placeholder="学生姓名"
-              value={importStudentData.name}
-              onChange={(e) => setImportStudentData({ ...importStudentData, name: e.target.value })}
-              style={inputStyle}
-            />
-            <input
-              type="text"
-              placeholder="学号"
-              value={importStudentData.student_id}
-              onChange={(e) => setImportStudentData({ ...importStudentData, student_id: e.target.value })}
-              style={inputStyle}
-            />
+              {/* Excel导入区域 */}
+              <div style={{
+                border: '2px dashed #ccc',
+                borderRadius: '16px',
+                padding: '20px',
+                textAlign: 'center',
+                marginBottom: '20px'
+              }}>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls"
+                  id="excelFileInput"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      setImportStudentData({ excelFile: e.target.files[0] });
+                    }
+                  }}
+                />
+                <button
+                  style={createBtnStyle}
+                  onClick={() => document.getElementById('excelFileInput').click()}
+                >
+                  📁 选择Excel文件
+                </button>
+                {importStudentData.excelFile && (
+                  <div style={{ marginTop: '12px', color: '#4caf50' }}>
+                    ✅ 已选择：{importStudentData.excelFile.name}
+                  </div>
+                )}
+              </div>
 
-            {/* 提示信息 */}
-            <div style={{ fontSize: '12px', color: '#999', marginBottom: '10px' }}>
-              {selectedClass ? `当前班级：${selectedClass.name}（班级码：${selectedClass.class_code}）` : '请输入班级码'}
+              {/* 模板下载 */}
+              <div style={{ marginBottom: '20px' }}>
+                <button
+                  style={downloadTemplateBtnStyle}
+                  onClick={handleDownloadTemplate}
+                >
+                  📥 下载Excel模板
+                </button>
+                <div style={{ fontSize: '12px', color: '#666', marginTop: '8px' }}>
+                  模板格式：班级号 | 班级 | 姓名 | 学号（班级号、班级可选，姓名和学号必填）
+                </div>
+              </div>
+
+              {/* 导入说明 */}
+              <div style={{
+                background: '#f5f5f5',
+                padding: '12px',
+                borderRadius: '12px',
+                fontSize: '12px'
+              }}>
+                <strong>📋 导入说明：</strong>
+                <ul style={{ margin: '8px 0 0 20px', padding: 0 }}>
+                  <li>支持 .xlsx 和 .xls 格式</li>
+                  <li>表头格式：班级号 | 班级 | 姓名 | 学号</li>
+                  <li>姓名和学号为必填列，班级号和班级可选</li>
+                  <li>学号不能重复，否则会跳过</li>
+                  <li>最多支持导入1000条数据</li>
+                </ul>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
-              <button style={submitBtnStyle} onClick={handleImportStudent}>确认导入</button>
-              <button style={{ ...submitBtnStyle, background: '#999' }} onClick={() => {
-                setShowImportModal(false);
-                setImportStudentData({ name: '', student_id: '', class_name: '', class_code: '' });
-                setSelectedClass(null);
-              }}>取消</button>
+              <button
+                style={submitBtnStyle}
+                onClick={handleImportStudentsFromExcel}
+                disabled={loading || !importStudentData.excelFile}
+              >
+                {loading ? '导入中...' : '开始导入'}
+              </button>
+              <button
+                style={{ ...submitBtnStyle, background: '#999' }}
+                onClick={() => {
+                  setShowImportModal(false);
+                  setImportStudentData({ excelFile: null });
+                  setSelectedClass(null);
+                }}
+              >
+                取消
+              </button>
             </div>
           </div>
         </div>
@@ -1604,6 +1678,16 @@ const knowledgeGraphFooter = {
   fontSize: '12px',
   color: '#888',
   textAlign: 'center'
+};
+
+const downloadTemplateBtnStyle = {
+  background: '#4caf50',
+  color: 'white',
+  border: 'none',
+  padding: '8px 20px',
+  borderRadius: '20px',
+  cursor: 'pointer',
+  fontSize: '14px'
 };
 
 export default TeacherDashboard;

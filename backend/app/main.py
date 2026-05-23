@@ -7,11 +7,13 @@ import secrets
 import pandas as pd
 import io
 import time
+import openpyxl
 from contextlib import contextmanager
 from functools import wraps
 from datetime import datetime, timedelta
 from typing import Optional, List
 import os
+from fastapi.responses import StreamingResponse
 
 app = FastAPI()
 
@@ -38,19 +40,19 @@ def get_db_connection():
     """获取数据库连接，配置超时和检查线程"""
     conn = sqlite3.connect(
         DB_PATH,
-        timeout=30.0,  # 等待锁的超时时间（秒）
-        check_same_thread=False,  # 允许不同线程使用
-        isolation_level=None  # 自动提交模式
+        timeout=30.0,
+        check_same_thread=False,
+        isolation_level=None
     )
-    conn.execute("PRAGMA journal_mode=WAL")  # 使用 WAL 模式，提高并发性能
-    conn.execute("PRAGMA synchronous=NORMAL")  # 平衡性能和安全
-    conn.execute("PRAGMA cache_size=-64000")  # 64MB 缓存
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-64000")
     conn.row_factory = sqlite3.Row
     return conn
 
 @contextmanager
 def get_db_cursor():
-    """获取数据库游标的上下文管理器，自动处理事务"""
+    """获取数据库游标的上下文管理器"""
     conn = None
     cursor = None
     try:
@@ -89,32 +91,64 @@ def retry_on_locked(max_retries=3, delay=0.5):
     return decorator
 
 def init_db():
-    """初始化数据库 - 使用 WAL 模式"""
+    """初始化数据库 - student_id 允许为 NULL"""
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     cursor = conn.cursor()
-
-    # 启用 WAL 模式
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
 
-    # 检查是否已有表
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
     table_exists = cursor.fetchone()
 
     if table_exists:
-        # 表已存在，只显示统计信息，不删除数据
         cursor.execute("SELECT COUNT(*) FROM users")
         user_count = cursor.fetchone()[0]
         cursor.execute("SELECT COUNT(*) FROM classes")
         class_count = cursor.fetchone()[0]
         print(f"📂 检测到已有数据库，包含 {user_count} 个用户，{class_count} 个班级")
         print(f"   数据库位置: {DB_PATH}")
+
+        # 检查 student_classes 表结构是否需要修复
+        cursor.execute("PRAGMA table_info(student_classes)")
+        columns = cursor.fetchall()
+        student_id_notnull = None
+        for col in columns:
+            if col[1] == 'student_id':
+                student_id_notnull = col[3]
+                break
+
+        if student_id_notnull == 1:
+            print("⚠️ 检测到 student_id 不允许为 NULL，正在修复...")
+            # 创建新表
+            cursor.execute("""
+                CREATE TABLE student_classes_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    student_id INTEGER,
+                    class_id INTEGER NOT NULL,
+                    student_name TEXT NOT NULL,
+                    student_number TEXT NOT NULL,
+                    joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active INTEGER DEFAULT 1
+                )
+            """)
+            # 复制数据
+            cursor.execute("""
+                INSERT INTO student_classes_new (id, student_id, class_id, student_name, student_number, joined_at, is_active)
+                SELECT id, student_id, class_id, student_name, student_number, joined_at, is_active
+                FROM student_classes
+            """)
+            # 删除旧表
+            cursor.execute("DROP TABLE student_classes")
+            # 重命名新表
+            cursor.execute("ALTER TABLE student_classes_new RENAME TO student_classes")
+            conn.commit()
+            print("✅ 表结构修复完成：student_id 现在允许为 NULL")
+
         conn.close()
         return
 
     print("📂 数据库表不存在，正在创建新表...")
 
-    # 创建用户表
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,7 +163,6 @@ def init_db():
         )
     """)
 
-    # 创建会话表
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,7 +172,6 @@ def init_db():
         )
     """)
 
-    # 创建班级表
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS classes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,11 +185,10 @@ def init_db():
         )
     """)
 
-    # 创建学生班级关联表
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS student_classes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id INTEGER NOT NULL,
+            student_id INTEGER,
             class_id INTEGER NOT NULL,
             student_name TEXT NOT NULL,
             student_number TEXT NOT NULL,
@@ -169,7 +200,6 @@ def init_db():
         )
     """)
 
-    # 创建老师预录入学生名单表
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS class_roster (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,9 +216,7 @@ def init_db():
     conn.commit()
     conn.close()
     print(f"✅ 数据库初始化完成！数据库位置: {DB_PATH}")
-    print("✅ 表结构创建成功，可以开始注册用户")
 
-# 启动时初始化（只在表不存在时创建，不删除数据）
 init_db()
 
 # ========== Pydantic模型 ==========
@@ -275,56 +303,6 @@ def get_user_by_id(user_id: int) -> Optional[dict]:
     finally:
         conn.close()
 
-# ========== 新增：清空所有数据的API（管理员功能） ==========
-@app.post("/api/admin/clear-all-data")
-@retry_on_locked(max_retries=3, delay=0.5)
-async def clear_all_data(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """
-    清空所有用户和班级数据（谨慎使用！）
-    需要管理员权限（第一个注册的用户自动成为管理员）
-    """
-    try:
-        token = credentials.credentials
-        user_id = get_current_user_id(token)
-
-        if not user_id:
-            return {"success": False, "detail": "无效token"}
-
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
-        try:
-            # 检查是否是第一个用户（管理员）
-            cursor.execute("SELECT COUNT(*) FROM users")
-            user_count = cursor.fetchone()[0]
-
-            if user_count == 0:
-                return {"success": False, "detail": "没有用户数据"}
-
-            cursor.execute("SELECT id FROM users ORDER BY id ASC LIMIT 1")
-            first_user = cursor.fetchone()
-
-            if user_id != first_user[0]:
-                return {"success": False, "detail": "只有管理员可以执行此操作"}
-
-            # 清空所有数据（保留表结构）
-            cursor.execute("DELETE FROM class_roster")
-            cursor.execute("DELETE FROM student_classes")
-            cursor.execute("DELETE FROM classes")
-            cursor.execute("DELETE FROM sessions")
-            cursor.execute("DELETE FROM users")
-
-            # 重置自增ID
-            cursor.execute("DELETE FROM sqlite_sequence")
-
-            conn.commit()
-
-            return {"success": True, "message": "所有用户和班级数据已清空"}
-        finally:
-            conn.close()
-    except Exception as e:
-        return {"success": False, "detail": str(e)}
-
 # ========== 原有API路由 ==========
 
 @app.get("/")
@@ -337,7 +315,6 @@ async def register(request: RegisterRequest):
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
-
         try:
             cursor.execute("SELECT id FROM users WHERE username = ?", (request.username,))
             if cursor.fetchone():
@@ -360,7 +337,6 @@ async def login(request: LoginRequest):
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
-
         try:
             cursor.execute("""
                 SELECT id, username, role, real_name, student_id, class_name, subject
@@ -456,7 +432,6 @@ async def update_student_info(request: UpdateStudentInfoRequest, credentials: HT
         token = credentials.credentials
         conn = get_db_connection()
         cursor = conn.cursor()
-
         try:
             cursor.execute("SELECT user_id FROM sessions WHERE token = ?", (token,))
             result = cursor.fetchone()
@@ -485,7 +460,6 @@ async def update_teacher_info(request: UpdateTeacherInfoRequest, credentials: HT
         token = credentials.credentials
         conn = get_db_connection()
         cursor = conn.cursor()
-
         try:
             cursor.execute("SELECT user_id FROM sessions WHERE token = ?", (token,))
             result = cursor.fetchone()
@@ -525,7 +499,6 @@ async def create_class(request: CreateClassRequest, credentials: HTTPAuthorizati
         cursor = conn.cursor()
 
         try:
-            # 检查该老师是否已有同名班级
             cursor.execute("SELECT id FROM classes WHERE name = ? AND teacher_id = ?", (request.name, user_id))
             if cursor.fetchone():
                 return {"success": False, "detail": "班级名称已存在"}
@@ -552,7 +525,6 @@ async def create_class(request: CreateClassRequest, credentials: HTTPAuthorizati
     except Exception as e:
         return {"success": False, "detail": str(e)}
 
-# 修复：使用正确的路由 /api/teacher/class/my-classes
 @app.get("/api/teacher/class/my-classes")
 @retry_on_locked(max_retries=3, delay=0.5)
 async def get_my_classes(credentials: HTTPAuthorizationCredentials = Depends(security)):
@@ -571,7 +543,6 @@ async def get_my_classes(credentials: HTTPAuthorizationCredentials = Depends(sec
         cursor = conn.cursor()
 
         try:
-            # 获取老师创建的所有班级
             cursor.execute("""
                 SELECT c.id, c.name, c.subject, c.class_code, c.created_at
                 FROM classes c
@@ -582,7 +553,6 @@ async def get_my_classes(credentials: HTTPAuthorizationCredentials = Depends(sec
 
             result = []
             for cls in classes:
-                # 获取学生数量
                 cursor.execute("""
                     SELECT COUNT(*) FROM student_classes
                     WHERE class_id = ? AND is_active = 1
@@ -598,148 +568,7 @@ async def get_my_classes(credentials: HTTPAuthorizationCredentials = Depends(sec
                     "student_count": student_count
                 })
 
-            print(f"老师 {user_id} 的班级列表: {len(result)} 个班级")
             return {"success": True, "classes": result}
-        finally:
-            conn.close()
-    except Exception as e:
-        print(f"获取班级列表失败: {str(e)}")
-        return {"success": False, "detail": str(e)}
-
-@app.post("/api/teacher/class/add-student/{class_id}")
-@retry_on_locked(max_retries=3, delay=0.5)
-async def add_student_to_roster(
-    class_id: int,
-    request: AddStudentRequest,
-    credentials: HTTPAuthorizationCredentials = Depends(security)
-):
-    try:
-        token = credentials.credentials
-        user_id = get_current_user_id(token)
-
-        if not user_id:
-            return {"success": False, "detail": "无效token"}
-
-        role = get_user_role(user_id)
-        if role != "teacher":
-            return {"success": False, "detail": "只有老师可以操作"}
-
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
-        try:
-            # 验证班级属于当前老师
-            cursor.execute("""
-                SELECT id, name FROM classes
-                WHERE id = ? AND teacher_id = ?
-            """, (class_id, user_id))
-            class_info = cursor.fetchone()
-            if not class_info:
-                return {"success": False, "detail": "班级不存在或无权限"}
-
-            class_name = class_info[1]
-
-            # 检查学生是否已在花名册中
-            cursor.execute("""
-                SELECT id FROM class_roster
-                WHERE class_id = ? AND student_number = ?
-            """, (class_id, request.student_number))
-            existing = cursor.fetchone()
-
-            if not existing:
-                # 添加到花名册
-                cursor.execute("""
-                    INSERT INTO class_roster (class_id, student_name, student_number, is_verified)
-                    VALUES (?, ?, ?, 1)
-                """, (class_id, request.student_name, request.student_number))
-
-            # 检查是否已在 student_classes 中
-            cursor.execute("""
-                SELECT id FROM student_classes
-                WHERE class_id = ? AND student_number = ? AND is_active = 1
-            """, (class_id, request.student_number))
-            existing_student = cursor.fetchone()
-
-            if not existing_student:
-                # 查找学生用户
-                cursor.execute("SELECT id FROM users WHERE username = ? AND role = 'student'", (request.student_number,))
-                student_user = cursor.fetchone()
-
-                cursor.execute("""
-                    INSERT INTO student_classes (student_id, class_id, student_name, student_number, is_active)
-                    VALUES (?, ?, ?, ?, 1)
-                """, (student_user[0] if student_user else None, class_id, request.student_name, request.student_number))
-
-            conn.commit()
-
-            return {
-                "success": True,
-                "message": f"学生 {request.student_name} ({request.student_number}) 已添加到班级 {class_name}",
-                "class_name": class_name
-            }
-        finally:
-            conn.close()
-    except Exception as e:
-        print(f"添加学生失败: {str(e)}")
-        return {"success": False, "detail": str(e)}
-
-# 批量导入学生
-@app.post("/api/teacher/class/import-students/{class_id}")
-@retry_on_locked(max_retries=3, delay=0.5)
-async def import_students_batch(
-    class_id: int,
-    students: List[AddStudentRequest],
-    credentials: HTTPAuthorizationCredentials = Depends(security)
-):
-    try:
-        token = credentials.credentials
-        user_id = get_current_user_id(token)
-
-        if not user_id:
-            return {"success": False, "detail": "无效token"}
-
-        role = get_user_role(user_id)
-        if role != "teacher":
-            return {"success": False, "detail": "只有老师可以操作"}
-
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute("""
-                SELECT id FROM classes
-                WHERE id = ? AND teacher_id = ?
-            """, (class_id, user_id))
-            if not cursor.fetchone():
-                return {"success": False, "detail": "班级不存在或无权限"}
-
-            success_count = 0
-            for student in students:
-                try:
-                    cursor.execute("""
-                        INSERT OR REPLACE INTO class_roster (class_id, student_name, student_number, is_verified)
-                        VALUES (?, ?, ?, 1)
-                    """, (class_id, student.student_name, student.student_number))
-
-                    # 查找学生用户
-                    cursor.execute("SELECT id FROM users WHERE username = ? AND role = 'student'", (student.student_number,))
-                    student_user = cursor.fetchone()
-
-                    cursor.execute("""
-                        INSERT OR IGNORE INTO student_classes (student_id, class_id, student_name, student_number, is_active)
-                        VALUES (?, ?, ?, ?, 1)
-                    """, (student_user[0] if student_user else None, class_id, student.student_name, student.student_number))
-                    success_count += 1
-                except Exception as e:
-                    print(f"导入学生失败: {e}")
-
-            conn.commit()
-
-            return {
-                "success": True,
-                "message": f"成功导入 {success_count} 名学生",
-                "count": success_count
-            }
         finally:
             conn.close()
     except Exception as e:
@@ -871,7 +700,6 @@ async def delete_class(class_id: int, credentials: HTTPAuthorizationCredentials 
 
             class_name = class_info[0]
 
-            # 删除关联数据
             cursor.execute("DELETE FROM class_roster WHERE class_id = ?", (class_id,))
             cursor.execute("DELETE FROM student_classes WHERE class_id = ?", (class_id,))
             cursor.execute("DELETE FROM classes WHERE id = ?", (class_id,))
@@ -892,10 +720,6 @@ async def verify_and_join_class(
     request: VerifyJoinClassRequest,
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    """
-    学生验证并加入班级
-    验证逻辑：班级是否存在 + 学生信息是否在老师预录入的名单中
-    """
     try:
         token = credentials.credentials
         user_id = get_current_user_id(token)
@@ -911,7 +735,6 @@ async def verify_and_join_class(
         cursor = conn.cursor()
 
         try:
-            # 1. 检查班级是否存在
             cursor.execute("""
                 SELECT c.id, c.name, c.teacher_id, c.subject, u.real_name as teacher_name
                 FROM classes c
@@ -923,24 +746,19 @@ async def verify_and_join_class(
             if not class_info:
                 return {
                     "success": False,
-                    "message": f"班级 '{request.class_name}' 不存在，请确认班级名称是否正确"
+                    "message": f"班级 '{request.class_name}' 不存在"
                 }
 
             class_id = class_info[0]
             teacher_name = class_info[4]
 
-            # 2. 检查学生是否已经加入过这个班级
             cursor.execute("""
                 SELECT id FROM student_classes
                 WHERE student_id = ? AND class_id = ? AND is_active = 1
             """, (user_id, class_id))
             if cursor.fetchone():
-                return {
-                    "success": False,
-                    "message": "您已经加入过这个班级了"
-                }
+                return {"success": False, "message": "您已经加入过这个班级了"}
 
-            # 3. 验证学生信息是否在预录入名单中
             cursor.execute("""
                 SELECT student_name, student_number, is_verified
                 FROM class_roster
@@ -951,25 +769,22 @@ async def verify_and_join_class(
             if not roster_entry:
                 return {
                     "success": False,
-                    "message": f"学号 {request.student_number} 不在班级 '{request.class_name}' 的学生名单中，请联系老师确认"
+                    "message": f"学号 {request.student_number} 不在班级学生名单中"
                 }
 
             roster_name, roster_number, is_verified = roster_entry
 
-            # 验证姓名是否匹配
             if roster_name != request.student_name:
                 return {
                     "success": False,
                     "message": f"姓名与学号不匹配，该学号对应的学生是 '{roster_name}'"
                 }
 
-            # 4. 所有验证通过，添加学生到班级
             cursor.execute("""
                 INSERT INTO student_classes (student_id, class_id, student_name, student_number)
                 VALUES (?, ?, ?, ?)
             """, (user_id, class_id, request.student_name, request.student_number))
 
-            # 同时更新 users 表中的信息
             cursor.execute("""
                 UPDATE users
                 SET class_name = ?, student_id = ?, real_name = ?
@@ -982,8 +797,7 @@ async def verify_and_join_class(
                 "success": True,
                 "message": f"验证成功！欢迎 {request.student_name} 加入 '{request.class_name}'",
                 "class_id": class_id,
-                "teacher_name": teacher_name,
-                "student_number": request.student_number
+                "teacher_name": teacher_name
             }
         finally:
             conn.close()
@@ -993,7 +807,6 @@ async def verify_and_join_class(
 @app.get("/api/student/check-class-status")
 @retry_on_locked(max_retries=3, delay=0.5)
 async def check_student_class_status(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """检查学生当前的班级状态"""
     try:
         token = credentials.credentials
         user_id = get_current_user_id(token)
@@ -1029,11 +842,7 @@ async def check_student_class_status(credentials: HTTPAuthorizationCredentials =
                     "joined_at": result[5]
                 }
             else:
-                return {
-                    "success": True,
-                    "in_class": False,
-                    "message": "暂未加入任何班级"
-                }
+                return {"success": True, "in_class": False, "message": "暂未加入任何班级"}
         finally:
             conn.close()
     except Exception as e:
@@ -1046,7 +855,6 @@ async def change_password(
     request: ChangePasswordRequest,
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    """修改用户密码"""
     try:
         token = credentials.credentials
         user_id = get_current_user_id(token)
@@ -1058,7 +866,6 @@ async def change_password(
         cursor = conn.cursor()
 
         try:
-            # 验证旧密码
             cursor.execute(
                 "SELECT id FROM users WHERE id = ? AND password = ?",
                 (user_id, request.old_password)
@@ -1066,17 +873,14 @@ async def change_password(
             if not cursor.fetchone():
                 return {"success": False, "detail": "当前密码错误"}
 
-            # 检查新密码长度
             if len(request.new_password) < 6:
                 return {"success": False, "detail": "新密码长度不能少于6位"}
 
-            # 更新密码
             cursor.execute(
                 "UPDATE users SET password = ? WHERE id = ?",
                 (request.new_password, user_id)
             )
 
-            # 删除该用户的所有会话（强制重新登录）
             cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
             conn.commit()
@@ -1091,7 +895,6 @@ async def change_password(
 @app.delete("/api/delete-account")
 @retry_on_locked(max_retries=3, delay=0.5)
 async def delete_account(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """永久删除当前用户账号及其所有关联数据"""
     try:
         token = credentials.credentials
         user_id = get_current_user_id(token)
@@ -1103,7 +906,6 @@ async def delete_account(credentials: HTTPAuthorizationCredentials = Depends(sec
         cursor = conn.cursor()
 
         try:
-            # 获取用户角色
             cursor.execute("SELECT role FROM users WHERE id = ?", (user_id,))
             user_role = cursor.fetchone()
 
@@ -1112,48 +914,289 @@ async def delete_account(credentials: HTTPAuthorizationCredentials = Depends(sec
 
             role = user_role[0]
 
-            # 1. 删除用户的会话记录
             cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
-            # 2. 如果是学生，删除学生班级关联
             if role == "student":
                 cursor.execute("DELETE FROM student_classes WHERE student_id = ?", (user_id,))
 
-            # 3. 如果是老师，删除老师创建的班级及相关数据
             if role == "teacher":
-                # 获取老师创建的所有班级ID
                 cursor.execute("SELECT id FROM classes WHERE teacher_id = ?", (user_id,))
                 class_ids = cursor.fetchall()
 
                 for class_id_tuple in class_ids:
                     class_id = class_id_tuple[0]
-                    # 删除班级花名册
                     cursor.execute("DELETE FROM class_roster WHERE class_id = ?", (class_id,))
-                    # 删除学生班级关联
                     cursor.execute("DELETE FROM student_classes WHERE class_id = ?", (class_id,))
-                    # 删除班级
                     cursor.execute("DELETE FROM classes WHERE id = ?", (class_id,))
 
-            # 4. 删除用户本身
             cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
             conn.commit()
 
-            # 获取删除后的用户数量
-            cursor.execute("SELECT COUNT(*) FROM users")
-            user_count = cursor.fetchone()[0]
+            return {"success": True, "message": "账号已永久删除"}
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"success": False, "detail": str(e)}
 
-            print(f"✅ 用户ID {user_id} (角色: {role}) 已永久删除，剩余用户数: {user_count}")
+# ========== Excel导入学生API（带班级号验证）==========
+@app.post("/api/teacher/class/import-students-excel/{class_id}")
+@retry_on_locked(max_retries=3, delay=0.5)
+async def import_students_from_excel(
+    class_id: int,
+    file: UploadFile = File(...),
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    """从Excel文件批量导入学生 - 需要验证班级号"""
+    try:
+        token = credentials.credentials
+        user_id = get_current_user_id(token)
+
+        if not user_id:
+            return {"success": False, "detail": "无效token"}
+
+        role = get_user_role(user_id)
+        if role != "teacher":
+            return {"success": False, "detail": "只有老师可以操作"}
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        try:
+            # 获取班级信息（包含 class_code）
+            cursor.execute("""
+                SELECT id, name, class_code FROM classes
+                WHERE id = ? AND teacher_id = ?
+            """, (class_id, user_id))
+            class_info = cursor.fetchone()
+
+            if not class_info:
+                return {"success": False, "detail": "班级不存在或无权限"}
+
+            class_name = class_info[1]
+            class_code_from_db = class_info[2]  # 数据库中的班级码
+
+            # 验证文件类型
+            if not file.filename.endswith(('.xlsx', '.xls')):
+                return {"success": False, "detail": "只支持Excel文件（.xlsx或.xls）"}
+
+            # 读取Excel文件
+            contents = await file.read()
+            try:
+                workbook = openpyxl.load_workbook(io.BytesIO(contents))
+                sheet = workbook.active
+            except Exception as e:
+                return {"success": False, "detail": f"Excel文件读取失败: {str(e)}"}
+
+            # 检查表头
+            first_row = [cell.value for cell in sheet[1]]
+            print(f"Excel表头: {first_row}")
+
+            # 查找各列索引
+            class_code_col_idx = None  # 班级号列
+            name_col_idx = None        # 姓名列
+            student_id_col_idx = None  # 学号列
+
+            for idx, cell_value in enumerate(first_row):
+                if cell_value:
+                    cell_str = str(cell_value).strip()
+                    if cell_str in ['班级号', '班级码', 'class_code', 'ClassCode']:
+                        class_code_col_idx = idx
+                    if cell_str in ['姓名', '名字', 'Name', 'name']:
+                        name_col_idx = idx
+                    if cell_str in ['学号', '学籍号', 'StudentID', 'student_id', 'studentId']:
+                        student_id_col_idx = idx
+
+            # 默认按列位置
+            if name_col_idx is None and len(first_row) >= 1:
+                name_col_idx = 0
+            if student_id_col_idx is None and len(first_row) >= 2:
+                student_id_col_idx = 1
+
+            if name_col_idx is None:
+                return {"success": False, "detail": "Excel格式错误：未找到'姓名'列"}
+            if student_id_col_idx is None:
+                return {"success": False, "detail": "Excel格式错误：未找到'学号'列"}
+
+            students_added = []
+            errors = []
+
+            # 从第二行开始读取
+            for row_idx, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+                if row_idx > 1000:
+                    errors.append("已达到最大导入数量限制（1000条）")
+                    break
+
+                # 获取各列数据
+                excel_class_code = None
+                name = None
+                student_id = None
+
+                if class_code_col_idx is not None and class_code_col_idx < len(row):
+                    excel_class_code = row[class_code_col_idx]
+                if name_col_idx < len(row):
+                    name = row[name_col_idx]
+                if student_id_col_idx < len(row):
+                    student_id = row[student_id_col_idx]
+
+                # 转换数据
+                excel_class_code = str(excel_class_code).strip() if excel_class_code and str(excel_class_code) != 'None' else None
+                name = str(name).strip() if name and str(name) != 'None' else None
+                student_id = str(student_id).strip() if student_id and str(student_id) != 'None' else None
+
+                # 验证姓名和学号
+                if not name:
+                    errors.append(f"第{row_idx}行：姓名为空")
+                    continue
+                if not student_id:
+                    errors.append(f"第{row_idx}行：学号为空")
+                    continue
+
+                # ========== 班级号验证 ==========
+                # 如果Excel中有班级号列，需要验证是否与当前班级的class_code一致
+                if class_code_col_idx is not None:
+                    if excel_class_code is None:
+                        errors.append(f"第{row_idx}行：班级号为空，请填写正确的班级号（应为：{class_code_from_db}）")
+                        continue
+                    if excel_class_code.upper() != class_code_from_db:
+                        errors.append(f"第{row_idx}行：班级号 '{excel_class_code}' 与当前班级码 '{class_code_from_db}' 不匹配")
+                        continue
+
+                # 检查学号是否已存在
+                cursor.execute("""
+                    SELECT id FROM student_classes
+                    WHERE class_id = ? AND student_number = ? AND is_active = 1
+                """, (class_id, student_id))
+                if cursor.fetchone():
+                    errors.append(f"第{row_idx}行：学号 {student_id} 已存在于当前班级")
+                    continue
+
+                # 查找学生用户（可能不存在，允许student_id为NULL）
+                cursor.execute("SELECT id FROM users WHERE username = ? AND role = 'student'", (student_id,))
+                student_user = cursor.fetchone()
+
+                # 写入 student_classes（允许student_id为NULL）
+                cursor.execute("""
+                    INSERT INTO student_classes (student_id, class_id, student_name, student_number, is_active)
+                    VALUES (?, ?, ?, ?, 1)
+                """, (student_user[0] if student_user else None, class_id, name, student_id))
+
+                # 写入 class_roster
+                cursor.execute("""
+                    INSERT OR REPLACE INTO class_roster (class_id, student_name, student_number, is_verified)
+                    VALUES (?, ?, ?, 1)
+                """, (class_id, name, student_id))
+
+                students_added.append({"name": name, "student_id": student_id})
+
+            conn.commit()
 
             return {
                 "success": True,
-                "message": "账号已永久删除，所有相关数据已被清空"
+                "class_id": class_id,
+                "class_name": class_name,
+                "class_code": class_code_from_db,
+                "added_count": len(students_added),
+                "students": students_added,
+                "errors": errors,
+                "message": f"成功导入 {len(students_added)} 名学生到班级 '{class_name}'" + (f"，失败 {len(errors)} 条" if errors else "")
             }
         finally:
             conn.close()
     except Exception as e:
-        print(f"删除账号失败: {e}")
-        return {"success": False, "detail": str(e)}
+        print(f"Excel导入失败: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return {"success": False, "detail": f"Excel导入失败: {str(e)}"}
+
+# ========== 下载Excel模板API ==========
+@app.get("/api/teacher/class/download-student-template")
+async def download_student_template():
+    """下载学生导入Excel模板 - 表头格式：班级号 | 班级 | 姓名 | 学号"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "学生导入模板"
+
+    ws['A1'] = "班级号"
+    ws['B1'] = "班级"
+    ws['C1'] = "姓名"
+    ws['D1'] = "学号"
+
+    ws['A2'] = "121CA1"
+    ws['B2'] = "豆1班"
+    ws['C2'] = "张三"
+    ws['D2'] = "2024001"
+
+    ws['A3'] = "121CA1"
+    ws['B3'] = "豆1班"
+    ws['C3'] = "李四"
+    ws['D3'] = "2024002"
+
+    ws['A4'] = "121CA2"
+    ws['B4'] = "豆2班"
+    ws['C4'] = "王五"
+    ws['D4'] = "2024003"
+
+    from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+
+    # 表头样式
+    header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF", size=12)
+    thin_border = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin')
+    )
+
+    for col in ['A', 'B', 'C', 'D']:
+        cell = ws[f'{col}1']
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = thin_border
+
+    # 设置示例数据样式
+    for row in range(2, 5):
+        for col in ['A', 'B', 'C', 'D']:
+            cell = ws[f'{col}{row}']
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = thin_border
+
+    ws.column_dimensions['A'].width = 15
+    ws.column_dimensions['B'].width = 15
+    ws.column_dimensions['C'].width = 15
+    ws.column_dimensions['D'].width = 15
+
+    ws.row_dimensions[1].height = 25
+    for row in range(2, 5):
+        ws.row_dimensions[row].height = 20
+
+    # 添加说明sheet
+    wb.create_sheet("填写说明")
+    instruction_sheet = wb["填写说明"]
+    instruction_sheet['A1'] = "📋 学生导入模板填写说明"
+    instruction_sheet['A2'] = "1. 班级号：必填！必须与班级的班级码完全一致"
+    instruction_sheet['A3'] = "2. 班级：可选，班级名称"
+    instruction_sheet['A4'] = "3. 姓名：必填，学生的真实姓名"
+    instruction_sheet['A5'] = "4. 学号：必填，学生的唯一标识（不能重复）"
+    instruction_sheet['A6'] = "5. 从第2行开始填写数据，请勿修改表头"
+    instruction_sheet['A7'] = "6. 支持.xlsx和.xls格式"
+    instruction_sheet['A8'] = "7. 班级号不匹配时会导入失败"
+
+    instruction_sheet.column_dimensions['A'].width = 60
+    for row in range(1, 9):
+        instruction_sheet[f'A{row}'].font = Font(size=11)
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=student_import_template.xlsx"}
+    )
 
 if __name__ == "__main__":
     import uvicorn
