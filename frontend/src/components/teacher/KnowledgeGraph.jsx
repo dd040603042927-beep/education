@@ -1,40 +1,101 @@
 import { knowledgeGraphStyles } from '../../styles/teacherStyles';
 
-function KnowledgeGraph({ show, onClose }) {
+function KnowledgeGraph({ show, onClose, graphData }) {
   if (!show) return null;
 
-  const knowledgeData = {
-    physics: {
-      name: '物理知识图谱',
-      nodes: [
-        { name: '力学', children: ['牛顿定律', '动量守恒', '能量守恒', '万有引力'] },
-        { name: '电磁学', children: ['静电场', '恒定电流', '磁场', '电磁感应'] },
-        { name: '热学', children: ['分子动理论', '热力学定律', '物态变化'] },
-        { name: '光学', children: ['几何光学', '波动光学', '光的干涉衍射'] },
-        { name: '近代物理', children: ['相对论', '量子力学', '原子物理'] }
-      ]
-    }
+  // 如果没有传入数据，使用默认数据
+  const displayData = graphData?.data || {
+    nodes: [
+      { name: '概念A', category: '核心概念', description: '这是概念A的描述' },
+      { name: '概念B', category: '核心概念', description: '这是概念B的描述' },
+      { name: '定理C', category: '定理', description: '这是定理C的描述' },
+      { name: '公式D', category: '公式', description: '这是公式D的描述' }
+    ],
+    edges: [
+      { source: '概念A', target: '概念B', relationship: '包含' },
+      { source: '概念B', target: '定理C', relationship: '推导' },
+      { source: '定理C', target: '公式D', relationship: '应用' }
+    ]
   };
 
+  // 按类别分组节点
+  const groupedNodes = displayData.nodes.reduce((acc, node) => {
+    const category = node.category || '其他';
+    if (!acc[category]) {
+      acc[category] = [];
+    }
+    acc[category].push(node);
+    return acc;
+  }, {});
+
   return (
-    <div style={knowledgeGraphStyles.overlay}>
-      <div style={knowledgeGraphStyles.modal}>
+    <div style={knowledgeGraphStyles.overlay} onClick={onClose}>
+      <div style={knowledgeGraphStyles.modal} onClick={(e) => e.stopPropagation()}>
         <div style={knowledgeGraphStyles.header}>
-          <h3>🗺️ 物理学科知识图谱</h3>
+          <h3>🗺️ {graphData?.name || '知识图谱详情'}</h3>
           <button style={knowledgeGraphStyles.closeBtn} onClick={onClose}>✕</button>
         </div>
 
+        {/* 图谱基本信息 */}
+        {graphData && (
+          <div style={knowledgeGraphStyles.infoSection}>
+            <div style={knowledgeGraphStyles.infoItem}>
+              <span style={knowledgeGraphStyles.infoLabel}>文件名:</span>
+              <span style={knowledgeGraphStyles.infoValue}>{graphData.fileName}</span>
+            </div>
+            <div style={knowledgeGraphStyles.infoItem}>
+              <span style={knowledgeGraphStyles.infoLabel}>节点数:</span>
+              <span style={knowledgeGraphStyles.infoValue}>{graphData.nodes}个</span>
+            </div>
+            <div style={knowledgeGraphStyles.infoItem}>
+              <span style={knowledgeGraphStyles.infoLabel}>关系数:</span>
+              <span style={knowledgeGraphStyles.infoValue}>{graphData.edges}个</span>
+            </div>
+            <div style={knowledgeGraphStyles.infoItem}>
+              <span style={knowledgeGraphStyles.infoLabel}>生成时间:</span>
+              <span style={knowledgeGraphStyles.infoValue}>{graphData.createdAt}</span>
+            </div>
+          </div>
+        )}
+
         <div style={knowledgeGraphStyles.container}>
-          {knowledgeData.physics.nodes.map((category, idx) => (
+          {/* 按类别显示节点 */}
+          {Object.entries(groupedNodes).map(([category, nodes], idx) => (
             <div key={idx} style={knowledgeGraphStyles.category}>
-              <div style={knowledgeGraphStyles.categoryTitle}>📌 {category.name}</div>
+              <div style={knowledgeGraphStyles.categoryTitle}>
+                📌 {category} ({nodes.length}个)
+              </div>
               <div style={knowledgeGraphStyles.children}>
-                {category.children.map((child, childIdx) => (
-                  <div key={childIdx} style={knowledgeGraphStyles.node}>{child}</div>
+                {nodes.map((node, childIdx) => (
+                  <div
+                    key={childIdx}
+                    style={knowledgeGraphStyles.node}
+                    title={node.description}
+                  >
+                    {node.name}
+                  </div>
                 ))}
               </div>
             </div>
           ))}
+
+          {/* 显示关系边 */}
+          {displayData.edges.length > 0 && (
+            <div style={knowledgeGraphStyles.category}>
+              <div style={knowledgeGraphStyles.categoryTitle}>
+                🔗 关系连接 ({displayData.edges.length}个)
+              </div>
+              <div style={knowledgeGraphStyles.edgesList}>
+                {displayData.edges.map((edge, idx) => (
+                  <div key={idx} style={knowledgeGraphStyles.edgeItem}>
+                    <span style={knowledgeGraphStyles.edgeNode}>{edge.source}</span>
+                    <span style={knowledgeGraphStyles.edgeRelationship}>{edge.relationship}</span>
+                    <span style={knowledgeGraphStyles.edgeNode}>{edge.target}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div style={knowledgeGraphStyles.footer}>

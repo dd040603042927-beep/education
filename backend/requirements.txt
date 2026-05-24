@@ -3,3 +3,18 @@ uvicorn==0.24.0
 sqlalchemy==2.0.23
 python-multipart==0.0.6
 openpyxl==3.1.2
+
+# --- 新增依赖 ---
+# 本地大模型客户端
+ollama==0.1.6
+pydantic==2.5.0
+
+# 中文自然语言处理
+hanlp==2.1.0b50
+
+# 文件解析
+pdfplumber==0.10.3
+python-docx==1.1.0
+
+# 图处理
+networkx==3.2.1

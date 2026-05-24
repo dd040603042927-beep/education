@@ -223,9 +223,9 @@ export const knowledgeGraphStyles = {
     background: 'white',
     padding: '24px',
     borderRadius: '24px',
-    width: '600px',
+    width: '800px',
     maxWidth: '90vw',
-    maxHeight: '80vh',
+    maxHeight: '85vh',
     overflowY: 'auto'
   },
   header: {
@@ -282,6 +282,58 @@ export const knowledgeGraphStyles = {
     fontSize: '12px',
     color: '#888',
     textAlign: 'center'
+  },
+  // 新增：图谱信息区域
+  infoSection: {
+    background: '#f0f7ff',
+    borderRadius: '12px',
+    padding: '16px',
+    marginBottom: '20px',
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, 1fr)',
+    gap: '12px'
+  },
+  infoItem: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center'
+  },
+  infoLabel: {
+    fontSize: '13px',
+    color: '#666',
+    fontWeight: '500'
+  },
+  infoValue: {
+    fontSize: '13px',
+    color: '#2c7da0',
+    fontWeight: '600'
+  },
+  // 新增：关系边列表
+  edgesList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px'
+  },
+  edgeItem: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    padding: '8px 12px',
+    background: 'white',
+    borderRadius: '8px',
+    fontSize: '13px'
+  },
+  edgeNode: {
+    background: '#e7f0f9',
+    padding: '4px 10px',
+    borderRadius: '12px',
+    color: '#1f6392',
+    fontWeight: '500'
+  },
+  edgeRelationship: {
+    color: '#666',
+    fontSize: '12px',
+    fontStyle: 'italic'
   }
 };
 
@@ -320,9 +372,115 @@ export const importBookStyles = {
     background: '#f7f9fc',
     borderRadius: '12px'
   },
-  graphList: {
-    marginTop: '8px',
-    marginLeft: '20px'
+  // 新增：图谱 Grid 布局
+  graphGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, 1fr)',
+    gap: '20px',
+    marginTop: '24px',
+    marginBottom: '24px'
+  },
+  // 新增：图谱卡片
+  graphCard: {
+    background: 'white',
+    borderRadius: '16px',
+    padding: '20px',
+    border: '2px solid #e9edf2',
+    boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+    cursor: 'pointer',
+    transition: 'all 0.3s',
+    ':hover': {
+      boxShadow: '0 4px 16px rgba(44, 125, 160, 0.15)',
+      borderColor: '#2c7da0',
+      transform: 'translateY(-2px)'
+    }
+  },
+  // 新增：图谱卡片头部
+  graphCardHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    marginBottom: '16px',
+    paddingBottom: '12px',
+    borderBottom: '1px dashed #e0e4e8'
+  },
+  // 新增：图谱图标
+  graphIcon: {
+    fontSize: '28px'
+  },
+  // 新增：图谱卡片标题
+  graphCardTitle: {
+    fontSize: '15px',
+    fontWeight: '600',
+    color: '#333',
+    margin: 0,
+    flex: 1,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap'
+  },
+  // 新增：图谱卡片统计信息
+  graphCardStats: {
+    display: 'flex',
+    gap: '20px',
+    marginBottom: '12px'
+  },
+  // 新增：统计项
+  statItem: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    fontSize: '13px'
+  },
+  statLabel: {
+    color: '#888'
+  },
+  statValue: {
+    color: '#2c7da0',
+    fontWeight: '600',
+    fontSize: '15px'
+  },
+  // 新增：图谱卡片底部
+  graphCardFooter: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: '12px',
+    borderTop: '1px solid #f0f2f5'
+  },
+  // 新增：提示文字
+  hintText: {
+    fontSize: '11px',
+    color: '#999',
+    fontStyle: 'italic'
+  },
+  // 新增：时间文字
+  timeText: {
+    fontSize: '11px',
+    color: '#666'
+  },
+  // 修改：最近图谱列表（限制高度为4行）
+  recentGraphList: {
+    marginTop: '12px',
+    marginLeft: '20px',
+    maxHeight: '160px', // 约4行高度（每行约40px）
+    overflowY: 'auto',
+    paddingRight: '8px'
+  },
+  // 新增：最近图谱列表项
+  recentGraphItem: {
+    padding: '10px 12px',
+    marginBottom: '8px',
+    background: 'white',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+    fontSize: '13px',
+    color: '#333',
+    ':hover': {
+      background: '#e7f0f9',
+      color: '#1f6392'
+    }
   }
 };
 
